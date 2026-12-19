@@ -135,7 +135,23 @@ jobs:
             ${{ runner.os }}-xinchuang-
 
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      # better-sqlite3 官方预编译依赖 exp/log/log2/pow@GLIBC_2.29，麒麟 V10 SP1（glibc 2.28）无法加载，
+      # 因此关闭 SQL 数学函数（项目未使用），并按 Electron 22（ABI 110）在容器内源码编译
+      - name: Patch better-sqlite3 (drop SQL math functions)
+        run: node build-config/patch-better-sqlite3.js
+
+      - name: Build better-sqlite3 for Electron
+        run: npm rebuild better-sqlite3 --build-from-source
+
+      - name: Stage better-sqlite3 for packaging
+        run: |
+          set -euo pipefail
+          abi=$(node -p "require('node-abi').getAbi(require('./package.json').devDependencies.electron, 'electron')")
+          mkdir -p build-config/lib
+          cp node_modules/better-sqlite3/build/Release/better_sqlite3.node "build-config/lib/better_sqlite3_electron-v${abi}-linux-x64.node"
+          ls -la build-config/lib
 
       - name: Build src code
         run: npm run build

@@ -58,11 +58,11 @@ if [ -d build/linux-unpacked ]; then
   find build/linux-unpacked -type f -name '*.node' >> "$file_list" 2>/dev/null || true
 fi
 
-# 补充检查本地 rebuild 产物与仓库内置预编译二进制（asar 内的 .node 无法直接 objdump）
+# 补充检查本地 rebuild 产物与打包前落库的预编译二进制（asar 内的 .node 无法直接 objdump）
 find node_modules -type f -path '*/build/Release/*.node' >> "$file_list" 2>/dev/null || true
-if [ -f build-config/lib/better_sqlite3_electron-v110-linux-x64.node ]; then
-  echo "build-config/lib/better_sqlite3_electron-v110-linux-x64.node" >> "$file_list"
-fi
+for lib in build-config/lib/*.node; do
+  echo "$lib" >> "$file_list"
+done
 
 if [ ! -s "$file_list" ]; then
   echo "::error::no binary found to check glibc symbols"

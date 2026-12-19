@@ -30,7 +30,7 @@
 ### 构建基线
 
 - Electron `22.3.27`（内置 Node 16 / Chromium 108），`electron-builder` `24.13.3`
-- 原生模块按 Electron ABI 110 对齐：`better-sqlite3` 使用 `8.7.0`，并内置 `build-config/lib/better_sqlite3_electron-v110-linux-x64.node`
+- 原生模块按 Electron ABI 110 对齐：`better-sqlite3` 使用 `8.7.0`，由工作流在容器内源码编译；同时关闭 SQLite 的 SQL 数学函数（`SQLITE_ENABLE_MATH_FUNCTIONS`），避免引入 `pow/log/exp@GLIBC_2.29`，否则在 glibc 2.28 环境无法加载
 - HTTP 客户端使用 undici v5 兼容实现（`src/common/utils/request_node16.ts`）
 - 打包目标固定为 Linux `x64 (amd64)` 的 `.deb`
 
