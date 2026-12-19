@@ -1,56 +1,71 @@
-name: Auto release
+name: Release Xinchuang deb
 
-# push 到 main 后自动检测 package.json 的 version：
-#   - 远端已存在 v<version> 标签 → 跳过，不做任何构建
-#   - 不存在 → 构建 deb、校验后创建 v<version> 标签并发布 Release
-# 手动触发时可用 force=true 强制重新构建并覆盖同名 Release。
+# 发版流程：手动运行或推送 v* 标签时，构建 deb、校验并创建/更新对应标签的 Release。
+# 手动运行时读取 package.json 的 version 作为标签；远端已有同名标签则跳过，勾选 force 可强制重发。
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       force:
-        description: '强制发版（即使 v<version> 标签已存在）'
+        description: '强制发版（v<version> 标签已存在时也重新发布）'
         type: boolean
         default: false
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: write
 
 env:
   IS_CI: 'true'
+  # 容器 job 会继承宿主 runner 的 Homebrew 工具链（gcc 12 / python 3.11），显式钉回容器自带工具链，
+  # 否则原生模块会用宿主 gcc 编译，既不匹配 Electron 22 也会污染 glibc 基线
+  CC: /usr/bin/gcc
+  CXX: /usr/bin/g++
+  npm_config_python: /usr/bin/python3
+  # 按 Electron 22（ABI 110）安装原生模块：直接用 Electron 头文件（gnu++14）并优先取官方预编译，
+  # 避免用宿主 Node 22 的 C++17 头文件编译 better-sqlite3 8.7.0 内置的旧版 sqlite3 源码而失败
+  npm_config_runtime: electron
+  npm_config_target: '22.3.27'
+  npm_config_disturl: https://electronjs.org/headers
 
-# 同一时间只跑一个发版流程，避免并发创建同名 tag
+# 同一时间只跑一个发版流程，避免并发创建同名标签
 concurrency:
-  group: auto-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   detect:
-    name: Detect version
+    name: Detect release tag
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      should_release: ${{ steps.version.outputs.should_release }}
+      tag: ${{ steps.tag.outputs.tag }}
+      should_release: ${{ steps.tag.outputs.should_release }}
     steps:
       - name: Check out git repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Check version against existing tags
-        id: version
+      - name: Resolve release tag
+        id: tag
         env:
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
         run: |
           set -euo pipefail
 
+          # 由 v* 标签触发时标签已存在，直接按该标签发版
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "triggered by tag push: $GITHUB_REF_NAME"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           version=$(node -p "require('./package.json').version")
           tag="v$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "package.json version: $version (tag: $tag, force: $FORCE)"
 
           # 拉取全部远端标签，避免浅克隆/单分支检出漏判
           git fetch --tags --force origin >/dev/null 2>&1 || true
@@ -61,10 +76,8 @@ jobs:
             tag_exists=false
           fi
 
-          echo "package.json version: $version (tag: $tag, exists: $tag_exists, force: $FORCE)"
-
           if [ "$tag_exists" = true ] && [ "$FORCE" != "true" ]; then
-            echo "::notice::$tag 已存在，跳过本次发版。如需重新发版请手动运行本工作流并勾选 force。"
+            echo "::notice::$tag 已存在，跳过本次发版。如需重发请手动运行本工作流并勾选 force。"
             echo "should_release=false" >> "$GITHUB_OUTPUT"
           else
             echo "should_release=true" >> "$GITHUB_OUTPUT"
@@ -77,9 +90,8 @@ jobs:
             echo ""
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
-            echo "| package.json version | \`${{ steps.version.outputs.version }}\` |"
-            echo "| 目标 tag | \`${{ steps.version.outputs.tag }}\` |"
-            echo "| 是否发版 | \`${{ steps.version.outputs.should_release }}\` |"
+            echo "| 目标标签 | \`${{ steps.tag.outputs.tag }}\` |"
+            echo "| 是否发版 | \`${{ steps.tag.outputs.should_release }}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
@@ -141,7 +153,7 @@ jobs:
           path: build/*.deb
           if-no-files-found: error
 
-      # 由 API 创建 tag/Release，避免 GITHUB_TOKEN 推送 tag 无法触发其他工作流的问题
+      # 由 API 创建标签/Release，避免 GITHUB_TOKEN 推送标签无法触发其他工作流的问题
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:

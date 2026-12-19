@@ -36,11 +36,14 @@
 
 ### 构建方式
 
-推荐使用 GitHub Actions：进入 Actions 页面运行 `Build Xinchuang deb`（`workflow_dispatch`），或推送 `v*` 标签自动构建并发布 Release。
+构建与发版由两个工作流分工，产物都是 `ikun-music-desktop-xinchuang_<version>_amd64.deb`：
 
-产物：`ikun-music-desktop-xinchuang_<version>_amd64.deb`，同时上传为 Artifact。
+| 工作流 | 触发方式 | 作用 |
+| --- | --- | --- |
+| `Build Xinchuang deb` | push 到 `main`、Pull Request、手动运行 | 编译 + 打包 + 校验，只上传 Artifact，可用于确认提交能跑通，不发版 |
+| `Release Xinchuang deb` | 手动运行、推送 `v*` 标签 | 编译 + 打包 + 校验，然后创建/更新对应标签的 Release |
 
-发版也可以完全自动化：`Auto release` 工作流在每次 push 到 `main` 后读取 `package.json` 的 `version`，若远端还没有对应的 `v<version>` 标签，就构建并发布 Release；标签已存在则直接跳过。需要重发同一版本时，手动运行该工作流并勾选 `force`。
+手动运行 `Release Xinchuang deb` 时以 `package.json` 的 `version` 作为标签（`v<version>`）：标签已存在则跳过发版，勾选 `force` 可强制重发同一版本。因此正常发版流程是先改 `package.json` 版本号并合入 `main`，等 `Build` 通过后再手动运行 `Release` 或推送 `v<version>` 标签。
 
 本地构建（Linux，需要 Node 22、`build-essential`、`python3`）：
 
