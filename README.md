@@ -40,6 +40,8 @@
 
 产物：`ikun-music-desktop-xinchuang_<version>_amd64.deb`，同时上传为 Artifact。
 
+发版也可以完全自动化：`Auto release` 工作流在每次 push 到 `main` 后读取 `package.json` 的 `version`，若远端还没有对应的 `v<version>` 标签，就构建并发布 Release；标签已存在则直接跳过。需要重发同一版本时，手动运行该工作流并勾选 `force`。
+
 本地构建（Linux，需要 Node 22、`build-essential`、`python3`）：
 
 ```bash

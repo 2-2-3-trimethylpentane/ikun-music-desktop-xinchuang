@@ -1,0 +1,152 @@
+name: Auto release
+
+# push 到 main 后自动检测 package.json 的 version：
+#   - 远端已存在 v<version> 标签 → 跳过，不做任何构建
+#   - 不存在 → 构建 deb、校验后创建 v<version> 标签并发布 Release
+# 手动触发时可用 force=true 强制重新构建并覆盖同名 Release。
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '强制发版（即使 v<version> 标签已存在）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  IS_CI: 'true'
+
+# 同一时间只跑一个发版流程，避免并发创建同名 tag
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+    steps:
+      - name: Check out git repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check version against existing tags
+        id: version
+        env:
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        run: |
+          set -euo pipefail
+
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          # 拉取全部远端标签，避免浅克隆/单分支检出漏判
+          git fetch --tags --force origin >/dev/null 2>&1 || true
+
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag_exists=true
+          else
+            tag_exists=false
+          fi
+
+          echo "package.json version: $version (tag: $tag, exists: $tag_exists, force: $FORCE)"
+
+          if [ "$tag_exists" = true ] && [ "$FORCE" != "true" ]; then
+            echo "::notice::$tag 已存在，跳过本次发版。如需重新发版请手动运行本工作流并勾选 force。"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Job summary
+        run: |
+          {
+            echo "### 发版检测结果"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| package.json version | \`${{ steps.version.outputs.version }}\` |"
+            echo "| 目标 tag | \`${{ steps.version.outputs.tag }}\` |"
+            echo "| 是否发版 | \`${{ steps.version.outputs.should_release }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and release deb
+    needs: detect
+    if: needs.detect.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    # GitHub ubuntu-20.04 runner 已下线，使用官方 20.04 镜像容器保证低 glibc 基线
+    container: ubuntu:20.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # ubuntu:20.04 镜像内没有 git，必须早于 checkout 安装
+      - name: Install system dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y git curl ca-certificates xz-utils build-essential python3 fakeroot dpkg-dev
+          git --version
+
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node Env
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Cache electron download
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/.npm
+          key: ${{ runner.os }}-xinchuang-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-xinchuang-
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build src code
+        run: npm run build
+
+      - name: Pack linux deb
+        run: npm run pack:xinchuang
+
+      - name: Verify deb (.desktop + glibc symbols <= 2.28)
+        run: bash build-config/ci-verify-deb.sh
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ikun-music-desktop-xinchuang-deb-amd64
+          path: build/*.deb
+          if-no-files-found: error
+
+      # 由 API 创建 tag/Release，避免 GITHUB_TOKEN 推送 tag 无法触发其他工作流的问题
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.detect.outputs.tag }}
+          name: ${{ needs.detect.outputs.tag }}
+          files: build/*.deb
+          generate_release_notes: true
+          token: ${{ secrets.GITHUB_TOKEN }}
