@@ -1,0 +1,185 @@
+name: Build Xinchuang deb
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  IS_CI: 'true'
+
+jobs:
+  linux-deb:
+    name: Linux amd64 deb (glibc 2.28)
+    runs-on: ubuntu-latest
+    # GitHub ubuntu-20.04 runner 已下线，使用官方 20.04 镜像容器保证低 glibc 基线
+    container: ubuntu:20.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # ubuntu:20.04 镜像内没有 git，必须早于 checkout 安装
+      - name: Install system dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y git curl ca-certificates xz-utils build-essential python3 fakeroot dpkg-dev
+          git --version
+
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node Env
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Cache electron download
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/.npm
+          key: ${{ runner.os }}-xinchuang-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-xinchuang-
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build src code
+        run: npm run build
+
+      - name: Pack linux deb
+        run: npm run pack:xinchuang
+
+      - name: Verify desktop entry
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+
+          deb_files=(build/*.deb)
+          if [ ${#deb_files[@]} -eq 0 ]; then
+            echo "::error::no .deb produced in build/"
+            ls -la build || true
+            exit 1
+          fi
+
+          rm -rf /tmp/xc-pkg
+          mkdir -p /tmp/xc-pkg
+          dpkg-deb -x "${deb_files[0]}" /tmp/xc-pkg
+
+          desktop_files=(/tmp/xc-pkg/usr/share/applications/*.desktop)
+          if [ ${#desktop_files[@]} -eq 0 ]; then
+            echo "::error::no .desktop file found in package"
+            find /tmp/xc-pkg -name '*.desktop' || true
+            exit 1
+          fi
+
+          failed=0
+          for desktop in "${desktop_files[@]}"; do
+            echo "== $desktop"
+            exec_lines=$(grep -h '^Exec=' "$desktop" || true)
+            echo "$exec_lines"
+            if [ -z "$exec_lines" ]; then
+              echo "::error::no Exec= line in $desktop"
+              failed=1
+              continue
+            fi
+            if ! echo "$exec_lines" | grep -q -- '--no-sandbox'; then
+              echo "::error::Exec line of $desktop does not contain --no-sandbox"
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "desktop entry check passed"
+
+      - name: Verify glibc symbols (<= 2.28)
+        run: |
+          set -uo pipefail
+
+          file_list=$(mktemp)
+
+          # 优先检查打好的 linux-unpacked 目录
+          if [ -d build/linux-unpacked ]; then
+            find build/linux-unpacked -maxdepth 1 -type f -perm -u+x >> "$file_list" 2>/dev/null || true
+            find build/linux-unpacked -type f -name '*.node' >> "$file_list" 2>/dev/null || true
+          fi
+
+          # 补充检查本地 rebuild 产物与仓库内置预编译二进制（asar 内的 .node 无法直接 objdump）
+          find node_modules -type f -path '*/build/Release/*.node' >> "$file_list" 2>/dev/null || true
+          if [ -f build-config/lib/better_sqlite3_electron-v110-linux-x64.node ]; then
+            echo "build-config/lib/better_sqlite3_electron-v110-linux-x64.node" >> "$file_list"
+          fi
+
+          if [ ! -s "$file_list" ]; then
+            echo "::error::no binary found to check glibc symbols"
+            exit 1
+          fi
+
+          echo "checked files:"
+          sed 's/^/  /' "$file_list"
+
+          max_version=""
+          has_violation=0
+
+          while IFS= read -r file; do
+            [ -f "$file" ] || continue
+            versions=$(objdump -T "$file" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV || true)
+            if [ -z "$versions" ]; then
+              echo "skip (no glibc symbol or not an ELF file): $file"
+              continue
+            fi
+
+            file_max=$(printf '%s\n' "$versions" | tail -n 1)
+            echo "  $file -> $file_max"
+
+            if [ -z "$max_version" ] || [ "$(printf '%s\n%s\n' "$max_version" "$file_max" | sort -V | tail -n 1)" = "$file_max" ]; then
+              max_version="$file_max"
+            fi
+
+            too_new=$(printf '%s\n' "$versions" | while IFS= read -r v; do
+              if [ "$(printf '2.28\n%s\n' "$v" | sort -V | tail -n 1)" != "2.28" ]; then
+                echo "GLIBC_$v"
+              fi
+            done || true)
+
+            if [ -n "$too_new" ]; then
+              has_violation=1
+              echo "  !! symbols newer than GLIBC_2.28 in $file:"
+              printf '%s\n' "$too_new" | sort -u | sed 's/^/     /'
+            fi
+          done < "$file_list"
+
+          echo "highest glibc symbol version in checked files: ${max_version:-unknown}"
+
+          if [ "$has_violation" -ne 0 ]; then
+            echo "::error::found glibc symbols newer than 2.28, the package is not compatible with Kylin V10 SP1 (glibc 2.28)"
+            exit 1
+          fi
+          echo "glibc symbol check passed"
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ikun-music-desktop-xinchuang-deb-amd64
+          path: build/*.deb
+          if-no-files-found: error
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/*.deb
+          generate_release_notes: true
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -7,8 +7,10 @@ import {
   getFileStats,
 } from '@common/utils/nodejs'
 import { formatPlayTime } from '@common/utils/common'
-import type { IComment } from 'music-metadata/lib/type'
 import { decodeKrc } from '@common/utils/lyricUtils/kg'
+
+// music-metadata 8.x 不再导出 IComment，这里只声明用到的字段
+type IComment = { text?: string }
 
 export const checkDownloadFileAvailable = async (
   musicInfo: LX.Download.ListItem,
@@ -240,14 +242,9 @@ export const getLocalMusicFileLyric = async (path: string): Promise<LX.Music.Lyr
   const metadata = await getFileMetadata(path)
   // console.log(metadata?.common)
   if (!metadata) return null
-  let lyricInfo = metadata.common.lyrics?.[0]
-  if (lyricInfo) {
-    let lyric: string | undefined
-    if (typeof lyricInfo == 'object') lyric = lyricInfo.text
-    else if (typeof lyricInfo == 'string') lyric = lyricInfo
-    if (lyric && lyric.length > 10) {
-      return { lyric }
-    }
+  const lyricInfo = metadata.common.lyrics?.[0]
+  if (typeof lyricInfo == 'string' && lyricInfo.length > 10) {
+    return { lyric: lyricInfo }
   }
   // console.log(metadata)
   for (const info of Object.values(metadata.native)) {
