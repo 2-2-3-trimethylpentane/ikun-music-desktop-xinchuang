@@ -68,3 +68,6 @@ publish/assets
 publish/utils/githubToken.js
 
 src/**/*-internal.js
+
+# Trae 生成的规格/缓存目录，不纳入版本管理
+.trae/
