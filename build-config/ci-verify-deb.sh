@@ -100,6 +100,9 @@ while IFS= read -r file; do
     has_violation=1
     echo "  !! symbols newer than GLIBC_2.28 in $file:"
     printf '%s\n' "$too_new" | sort -u | sed 's/^/     /'
+    # 打印具体符号名，便于定位是哪个依赖引入了高版本 glibc 符号
+    echo "  !! symbol details:"
+    objdump -T "$file" 2>/dev/null | grep -E 'GLIBC_2\.(29|[3-9][0-9])' | sed 's/^/     /' | head -n 20 || true
   fi
 done < "$file_list"
 

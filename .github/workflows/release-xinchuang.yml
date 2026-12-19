@@ -129,6 +129,7 @@ jobs:
           path: |
             ~/.cache/electron
             ~/.cache/electron-builder
+            ~/.cache/node-gyp
             ~/.npm
           key: ${{ runner.os }}-xinchuang-${{ hashFiles('package-lock.json') }}
           restore-keys: |
@@ -142,8 +143,30 @@ jobs:
       - name: Patch better-sqlite3 (drop SQL math functions)
         run: node build-config/patch-better-sqlite3.js
 
-      - name: Build better-sqlite3 for Electron
-        run: npm rebuild better-sqlite3 --build-from-source
+      # 关键点：
+      # 1) gyp 的 Makefile 不感知宏变化，只要旧的 sqlite3.o 还在就会直接复用，所以每次都必须先删 build 目录
+      # 2) npm rebuild 会跑包的 install 脚本（prebuild-install 优先），可能重新拉回官方预编译（带 GLIBC_2.29），
+      #    因此 rebuild 之后再打一次补丁，并用 node-gyp 显式源码编译，确保产物来自源码
+      - name: Build better-sqlite3 for Electron (from source)
+        run: |
+          set -euo pipefail
+          bs=node_modules/better-sqlite3
+          echo "== 打补丁前 defines.gypi 中的 MATH 定义："
+          grep -n 'MATH' "$bs/deps/defines.gypi" || echo "(无)"
+          node build-config/patch-better-sqlite3.js
+          # 先跑一次 rebuild：确保按 Electron 22（ABI 110）下载到 electron 头文件
+          rm -rf "$bs/build"
+          npm rebuild better-sqlite3 --build-from-source --foreground-scripts 2>&1 | tee /tmp/better-sqlite3-build.log || true
+          echo "== npm rebuild 之后 defines.gypi 中的 MATH 定义："
+          grep -n 'MATH' "$bs/deps/defines.gypi" || echo "(无)"
+          node build-config/patch-better-sqlite3.js
+          # 清掉可能由 install 脚本留下的预编译/旧产物，显式用 node-gyp 源码编译
+          rm -rf "$bs/build"
+          (cd "$bs" && npx --yes node-gyp@10 rebuild --release) 2>&1 | tee /tmp/better-sqlite3-gyp.log
+          echo "== 生成的 Makefile 中是否仍带 -DSQLITE_ENABLE_MATH_FUNCTIONS："
+          grep -rn --include='*.mk' 'SQLITE_ENABLE_MATH_FUNCTIONS' "$bs/build" || echo "(未包含)"
+          echo "== 产物中高于 GLIBC_2.28 的符号："
+          objdump -T "$bs/build/Release/better_sqlite3.node" | grep -E 'GLIBC_2\.(29|[3-9][0-9])' || echo "(无)"
 
       - name: Stage better-sqlite3 for packaging
         run: |
