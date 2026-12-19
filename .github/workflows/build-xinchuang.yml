@@ -72,9 +72,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
 
-      # better-sqlite3 官方预编译依赖 exp/log/log2/pow@GLIBC_2.29，麒麟 V10 SP1（glibc 2.28）无法加载，
-      # 因此关闭 SQL 数学函数（项目未使用），并按 Electron 22（ABI 110）在容器内源码编译
-      - name: Patch better-sqlite3 (drop SQL math functions)
+      # better-sqlite3 产物会引用 glibc 2.29 换了新实现的 libm 符号，麒麟 V10 SP1（glibc 2.28）无法加载：
+      #   1) 关闭 SQL 数学函数（项目未使用），去掉 exp/log2/pow
+      #   2) 追加 log shim，把 FTS5 用到的 log 绑定到 GLIBC_2.2.5 旧版本符号
+      - name: Patch better-sqlite3 for glibc 2.28
         run: node build-config/patch-better-sqlite3.js
 
       # 关键点：
